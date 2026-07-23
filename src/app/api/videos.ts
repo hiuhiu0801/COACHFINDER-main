@@ -7,7 +7,7 @@ import type {
   VideoPlaybackEventRequest,
   VideoItem,
 } from "../types/video";
-import { apiRequest, rawApiRequest } from "./client";
+import { apiRequest } from "./client";
 
 export function getVideos(params: { keyword?: string; type?: string; coachId?: number } = {}) {
   const query = new URLSearchParams();
@@ -64,17 +64,19 @@ export function updateCoachVideo(id: number, request: UpdateCoachVideoRequest) {
 }
 
 export function uploadCoachVideo(request: {
-  coachId: number;
   title: string;
+  description?: string;
   format: string;
   resolution: string;
   tags: string[];
   videoType: string;
+  visibility: string;
+  categoryId?: number;
   file: File;
 }) {
   const formData = new FormData();
-  formData.append("coachId", String(request.coachId));
   formData.append("title", request.title);
+  if (request.description) formData.append("description", request.description);
   formData.append("format", request.format);
   formData.append("resolution", request.resolution);
   if (request.tags && request.tags.length > 0) {
@@ -83,12 +85,14 @@ export function uploadCoachVideo(request: {
     formData.append("tags", "chung");
   }
   formData.append("videoType", request.videoType);
+  formData.append("visibility", request.visibility);
+  if (request.categoryId !== undefined) formData.append("categoryId", String(request.categoryId));
   formData.append("file", request.file);
 
-  return rawApiRequest<VideoItem | { data?: VideoItem }>("/api/coach/videos/upload", {
+  return apiRequest<VideoItem>("/api/v1/coach/videos", {
     method: "POST",
     body: formData,
-  }).then((res) => ("data" in Object(res) && (res as { data?: VideoItem }).data ? (res as { data: VideoItem }).data : res as VideoItem));
+  });
 }
 
 export function deleteCoachVideo(id: number) {

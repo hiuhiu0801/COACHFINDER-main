@@ -10,7 +10,10 @@ import {
   CheckCircle2, TrendingUp, Zap, Award,
 } from "lucide-react";
 import { Video360Player } from "./Video360Player";
+import { VideoAiUploadPanel } from "./VideoAiUploadPanel";
+import { getCategories } from "../api/coaches";
 import { deleteCoachVideo, getCoachSubmissions, getCoachVideoAnalytics, getVideos, reviewCoachSubmission, updateCoachVideo, uploadCoachVideo } from "../api/videos";
+import type { Category } from "../types/coach";
 import type { CoachVideoSubmission, VideoAnalytics, VideoItem } from "../types/video";
 import { getAuthSession } from "../utils/authSession";
 
@@ -81,6 +84,7 @@ interface CoachVideo {
   assignedStudents: string[];
   notes: string;
   submissions: StudentSubmission[];
+  categoryId?: number;
   file?: File;
   videoUrl?: string;
 }
@@ -164,14 +168,14 @@ function mapApiVideo(video: VideoItem, submissions: CoachVideoSubmission[]): Coa
     videoUrl: normalizeText(video.videoUrl),
     duration: formatDuration(duration),
     durationSec: duration,
-    type: video.videoType === "VIDEO_360" || video.format === "360" ? "360" : "normal",
+    type: video.videoType === "VR360" || video.videoType === "VIDEO_360" || video.format === "360" ? "360" : "normal",
     category: normalizeText(video.category, "Thể hình"),
     tags: normalizeTags(video.tags),
     visibility: video.visibility === "PUBLIC" ? "public" : video.visibility === "PRIVATE" ? "private" : "students",
     views: normalizeNumber(video.viewCount),
     likes: normalizeNumber(video.likes),
     uploadDate: video.uploadDate ? new Date(video.uploadDate).toLocaleDateString("vi-VN") : "",
-    fileSize: size ? `${(size / 1024 / 1024).toFixed(1)} MB` : "—",
+    fileSize: size ? `${size.toFixed(2)} GB` : "—",
     resolution: normalizeText(video.resolution, "—"),
     assignedStudents,
     notes: normalizeText(video.description),
@@ -269,15 +273,65 @@ function ScoreRing({ score, size=48 }:{ score:number; size?:number }) {
 }
 
 // ─── Upload Zone ──────────────────────────────────────────────────────────────
-function UploadZone({ onUpload }:{ onUpload:(v:Partial<CoachVideo>)=>void }) {
+function UploadZone({ onUpload }:{ onUpload:(v:Partial<CoachVideo>)=>Promise<void> }) {
   const [drag,setDrag] = useState(false);
   const [step,setStep] = useState<"drop"|"form">("drop");
   const [file,setFile] = useState<File|null>(null);
   const [preview,setPreview] = useState("");
-  const [form,setForm] = useState({ title:"", description:"", category:"Thể hình", visibility:"students" as Visibility, tags:"", type:"normal" as VideoType, notes:"" });
+  const [categories,setCategories] = useState<Category[]>([]);
+  const [uploading,setUploading] = useState(false);
+  const [notice,setNotice] = useState("");
+  const [form,setForm] = useState({ title:"", description:"", categoryId:"", visibility:"students" as Visibility, tags:"", type:"normal" as VideoType, notes:"" });
   const ref = useRef<HTMLInputElement>(null);
   const set = (k:string,v:any) => setForm(p=>({...p,[k]:v}));
-  const handle = (f:File) => { if(!f.type.startsWith("video/")) return; setFile(f); setPreview(URL.createObjectURL(f)); setStep("form"); };
+  const handle = (f:File) => {
+    setNotice("");
+    if(!f.type.startsWith("video/")) {
+      setNotice("Vui lòng chọn đúng tệp video.");
+      return;
+    }
+    if(f.size > 500 * 1024 * 1024) {
+      setNotice("Video tải lên không được vượt quá 500MB.");
+      return;
+    }
+    if (preview) URL.revokeObjectURL(preview);
+    setFile(f);
+    setPreview(URL.createObjectURL(f));
+    setStep("form");
+  };
+
+  useEffect(() => {
+    getCategories()
+      .then(items => {
+        setCategories(items);
+        setForm(current => ({ ...current, categoryId: current.categoryId || String(items[0]?.id || "") }));
+      })
+      .catch(() => setNotice("Không tải được danh mục môn thể thao. Video vẫn có thể dùng môn từ hồ sơ HLV."));
+  }, []);
+
+  const submit = async () => {
+    if (!file || !form.title.trim()) return;
+    setUploading(true);
+    setNotice("");
+    try {
+      const selectedCategory = categories.find(category => String(category.id) === form.categoryId);
+      await onUpload({
+        title:form.title.trim(),description:form.description.trim(),category:selectedCategory?.name || "",categoryId:selectedCategory?.id,
+        visibility:form.visibility,type:form.type,tags:form.tags.split(",").map(t=>t.trim()).filter(Boolean),notes:form.notes,thumbnail:preview,
+        duration:"00:00",durationSec:0,views:0,likes:0,fileSize:`${(file.size/1024/1024/1024).toFixed(2)} GB`,
+        resolution:form.type==="360"?"5760×2880 (360°)":"1920×1080",uploadDate:new Date().toLocaleDateString("vi-VN"),assignedStudents:[],submissions:[],file,
+      });
+      URL.revokeObjectURL(preview);
+      setPreview("");
+      setStep("drop");
+      setFile(null);
+      setForm(current => ({ ...current, title:"", description:"", tags:"", notes:"" }));
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Không thể tải video lên. Vui lòng thử lại.");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   if (step==="form"&&file) return (
     <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
@@ -307,9 +361,10 @@ function UploadZone({ onUpload }:{ onUpload:(v:Partial<CoachVideo>)=>void }) {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label style={{fontSize:"0.78rem",fontWeight:600}} className="text-gray-600 block mb-1">Danh mục</label>
-              <select value={form.category} onChange={e=>set("category",e.target.value)}
+              <select value={form.categoryId} onChange={e=>set("categoryId",e.target.value)}
                 className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-gray-600 focus:outline-none" style={{fontSize:"0.82rem"}}>
-                {["Thể hình","Yoga","Boxing","Cardio","Tennis","Bơi lội","CrossFit","Pilates"].map(c=><option key={c}>{c}</option>)}
+                {categories.length === 0 && <option value="">Môn từ hồ sơ HLV</option>}
+                {categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}
               </select>
             </div>
             <div>
@@ -336,14 +391,9 @@ function UploadZone({ onUpload }:{ onUpload:(v:Partial<CoachVideo>)=>void }) {
             <input value={form.tags} onChange={e=>set("tags",e.target.value)} placeholder="squat, form, beginner..."
               className="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-200" style={{fontSize:"0.85rem"}}/>
           </div>
-          <button disabled={!form.title.trim()} onClick={()=>{
-            onUpload({title:form.title,description:form.description,category:form.category,visibility:form.visibility,type:form.type,
-              tags:form.tags.split(",").map(t=>t.trim()).filter(Boolean),notes:form.notes,thumbnail:preview,
-              duration:"00:00",durationSec:0,views:0,likes:0,fileSize:`${(file.size/1024/1024/1024).toFixed(2)} GB`,
-              resolution:form.type==="360"?"5760×2880 (360°)":"1920×1080",uploadDate:"05/03/2026",assignedStudents:[],submissions:[],file});
-            setStep("drop");setFile(null);
-          }} className={`w-full py-3 rounded-xl transition-all ${form.title.trim()?"bg-gradient-to-r from-blue-500 to-indigo-500 text-white hover:from-blue-600 hover:to-indigo-600 shadow-lg shadow-blue-200":"bg-gray-100 text-gray-400 cursor-not-allowed"}`}
-            style={{fontSize:"0.9rem",fontWeight:700}}>✅ Tải lên & Lưu</button>
+          {notice&&<div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800" style={{fontSize:"0.76rem",fontWeight:600}}>{notice}</div>}
+          <button disabled={!form.title.trim()||uploading} onClick={()=>void submit()} className={`w-full py-3 rounded-xl transition-all ${form.title.trim()&&!uploading?"bg-gradient-to-r from-blue-500 to-indigo-500 text-white hover:from-blue-600 hover:to-indigo-600 shadow-lg shadow-blue-200":"bg-gray-100 text-gray-400 cursor-not-allowed"}`}
+            style={{fontSize:"0.9rem",fontWeight:700}}>{uploading?"Đang tải video...":"Tải lên & Lưu"}</button>
         </div>
       </div>
       <div className="mx-5 mb-5 bg-blue-50 border border-blue-200 rounded-xl p-3 flex items-start gap-2">
@@ -367,8 +417,9 @@ function UploadZone({ onUpload }:{ onUpload:(v:Partial<CoachVideo>)=>void }) {
       <div className="text-center">
         <div style={{fontWeight:700,fontSize:"1.1rem"}} className="text-gray-800 mb-1">{drag?"Thả video vào đây!":"Upload video tham chiếu"}</div>
         <p style={{fontSize:"0.85rem",lineHeight:1.7}} className="text-gray-500">Kéo & thả hoặc <span className="text-blue-600" style={{fontWeight:600}}>click để chọn</span></p>
-        <p style={{fontSize:"0.72rem"}} className="text-gray-400 mt-1">MP4, MOV, WebM · Tối đa 8GB · 4K & 8K 360°</p>
+        <p style={{fontSize:"0.72rem"}} className="text-gray-400 mt-1">MP4, MOV, WebM · Tối đa 500MB</p>
       </div>
+      {notice&&<div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800" style={{fontSize:"0.76rem",fontWeight:600}}>{notice}</div>}
     </div>
   );
 }
@@ -989,7 +1040,7 @@ function VideoCard({ v, onSelect, onDelete, onEdit, selected, gridMode, onCompar
 }
 
 // ─── Main Component ────────────────────────────────────────────────────────────
-type StudioTab = "library"|"upload"|"compare"|"player360";
+type StudioTab = "library"|"upload"|"analysis"|"compare"|"player360";
 
 export function CoachVideoStudio() {
   const [videos,setVideos]       = useState<CoachVideo[]>([]);
@@ -1070,11 +1121,8 @@ export function CoachVideoStudio() {
   }, [selectedVideo?.id]);
 
   const handleUpload = async (partial:Partial<CoachVideo>) => {
-    const session = getAuthSession();
-    const coachId = session?.coachId ?? session?.userId;
-    if (!partial.file || !coachId) {
-      window.alert("Khong the upload video vi thieu file hoac thong tin coach.");
-      return;
+    if (!partial.file) {
+      throw new Error("Vui lòng chọn video cần tải lên.");
     }
     const nv:CoachVideo = {
       id:`v${Date.now()}`, title:partial.title??"Video mới", description:partial.description??"",
@@ -1087,20 +1135,22 @@ export function CoachVideoStudio() {
     };
     try {
       const uploaded = await uploadCoachVideo({
-        coachId,
         title: nv.title,
+        description: nv.description,
         format: nv.type === "360" ? "360" : "NORMAL",
         resolution: nv.resolution,
         tags: nv.tags,
         videoType: nv.type === "360" ? "VR360" : "NORMAL",
+        visibility: nv.visibility.toUpperCase(),
+        categoryId: partial.categoryId,
         file: partial.file,
       });
       const mapped = mapUploadedVideo(uploaded);
       setVideos(prev => [mapped, ...prev]);
       setTab("library");
       setSelectedId(mapped.id);
-    } catch {
-      window.alert("Upload video that bai. Vui long kiem tra backend va thu lai.");
+    } catch (error) {
+      throw error instanceof Error ? error : new Error("Không thể tải video lên. Vui lòng thử lại.");
     }
   };
 
@@ -1177,6 +1227,7 @@ export function CoachVideoStudio() {
           {([
             ["library","🎬","Thư viện"],
             ["upload","⬆️","Upload"],
+            ["analysis","✨","Phân tích video"],
             ["compare","↔️","So sánh bài nộp"],
             ["player360","🌐","360° Player"],
           ] as [StudioTab,string,string][]).map(([id,emoji,label])=>(
@@ -1394,6 +1445,13 @@ export function CoachVideoStudio() {
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Local video analysis */}
+        {tab==="analysis"&&(
+          <div className="flex-1 overflow-y-auto pr-1">
+            <VideoAiUploadPanel roleLabel="HLV" tone="blue" />
           </div>
         )}
 
